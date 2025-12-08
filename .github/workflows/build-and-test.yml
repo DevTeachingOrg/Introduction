@@ -1,0 +1,344 @@
+# =============================================================================
+# Node.js Quiz Application - Build and Test Workflow
+# =============================================================================
+# This workflow demonstrates multiple GitHub Actions features for educational purposes:
+# - Multiple trigger types (schedule, workflow_dispatch, repository_dispatch, push, PR)
+# - Multiple jobs with dependencies
+# - Various GitHub Actions from the marketplace
+# - Caching, artifacts, and matrix builds
+# =============================================================================
+
+name: Build and Test
+
+# =============================================================================
+# TRIGGERS - Demonstrates various ways to trigger a workflow
+# =============================================================================
+on:
+  # 1. PUSH TRIGGER - Runs when code is pushed to specific branches
+  push:
+    branches:
+      - main
+      - 'feature/**'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+
+  # 2. PULL REQUEST TRIGGER - Runs on PR events
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+  # 3. SCHEDULE TRIGGER - Runs on a cron schedule (daily at 6 AM UTC)
+  schedule:
+    - cron: '0 6 * * *'
+
+  # 4. WORKFLOW DISPATCH - Manual trigger with custom parameters
+  workflow_dispatch:
+    inputs:
+      node_version:
+        description: 'Node.js version to use for testing'
+        required: false
+        default: '20'
+        type: choice
+        options:
+          - '18'
+          - '20'
+          - '22'
+      run_coverage:
+        description: 'Run test coverage report'
+        required: false
+        default: true
+        type: boolean
+      environment:
+        description: 'Target environment'
+        required: false
+        default: 'development'
+        type: string
+
+  # 5. REPOSITORY DISPATCH - Triggered by external API calls
+  repository_dispatch:
+    types:
+      - build-and-test
+      - deploy-trigger
+
+# =============================================================================
+# ENVIRONMENT VARIABLES - Global variables available to all jobs
+# =============================================================================
+env:
+  NODE_ENV: ${{ github.event.inputs.environment || 'development' }}
+  CI: true
+
+# =============================================================================
+# JOBS - Multiple jobs demonstrating different concepts
+# =============================================================================
+jobs:
+  # ---------------------------------------------------------------------------
+  # JOB 1: Setup and Validate
+  # ---------------------------------------------------------------------------
+  setup:
+    name: 📋 Setup and Validate
+    runs-on: ubuntu-latest
+    
+    outputs:
+      node_version: ${{ steps.set-node-version.outputs.version }}
+      should_run_coverage: ${{ steps.set-coverage.outputs.run_coverage }}
+    
+    steps:
+      - name: 🔍 Display Trigger Information
+        run: |
+          echo "==================================="
+          echo "Workflow Trigger Information"
+          echo "==================================="
+          echo "Event Name: ${{ github.event_name }}"
+          echo "Ref: ${{ github.ref }}"
+          echo "SHA: ${{ github.sha }}"
+          echo "Actor: ${{ github.actor }}"
+          echo "Repository: ${{ github.repository }}"
+          echo "Run ID: ${{ github.run_id }}"
+          echo "==================================="
+
+      - name: 📊 Set Node Version
+        id: set-node-version
+        run: |
+          # Use input version or default to 20
+          VERSION="${{ github.event.inputs.node_version || '20' }}"
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Using Node.js version: $VERSION"
+
+      - name: 🔧 Determine Coverage Setting
+        id: set-coverage
+        run: |
+          # Check if coverage should run
+          if [[ "${{ github.event.inputs.run_coverage }}" == "true" ]] || [[ "${{ github.event_name }}" == "schedule" ]]; then
+            echo "run_coverage=true" >> $GITHUB_OUTPUT
+          else
+            echo "run_coverage=false" >> $GITHUB_OUTPUT
+          fi
+
+  # ---------------------------------------------------------------------------
+  # JOB 2: Install Dependencies
+  # ---------------------------------------------------------------------------
+  install:
+    name: 📦 Install Dependencies
+    runs-on: ubuntu-latest
+    needs: setup
+    
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.setup.outputs.node_version }}
+
+      - name: 📁 Get npm cache directory
+        id: npm-cache-dir
+        shell: bash
+        run: echo "dir=$(npm config get cache)" >> $GITHUB_OUTPUT
+
+      - name: 💾 Cache npm dependencies
+        uses: actions/cache@v4
+        id: npm-cache
+        with:
+          path: ${{ steps.npm-cache-dir.outputs.dir }}
+          key: ${{ runner.os }}-node-${{ needs.setup.outputs.node_version }}-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node-${{ needs.setup.outputs.node_version }}-
+
+      - name: 📦 Install dependencies
+        run: npm ci
+
+      - name: 📤 Cache node_modules for other jobs
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ github.sha }}-${{ needs.setup.outputs.node_version }}
+
+  # ---------------------------------------------------------------------------
+  # JOB 3: Build and Validate
+  # ---------------------------------------------------------------------------
+  build:
+    name: 🔨 Build and Validate
+    runs-on: ubuntu-latest
+    needs: [setup, install]
+    
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.setup.outputs.node_version }}
+
+      - name: 📦 Restore node_modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ github.sha }}-${{ needs.setup.outputs.node_version }}
+
+      - name: ✅ Validate package.json
+        run: |
+          echo "Validating package.json..."
+          node -e "const pkg = require('./package.json'); console.log('Package:', pkg.name, pkg.version);"
+
+      - name: 🔍 Check file structure
+        run: |
+          echo "==================================="
+          echo "Project File Structure"
+          echo "==================================="
+          ls -la
+          echo ""
+          echo "Source files:"
+          ls -la src/
+          echo ""
+          echo "Test files:"
+          ls -la tests/
+          echo ""
+          echo "Data files:"
+          ls -la data/
+
+      - name: 📊 Display Node.js and npm versions
+        run: |
+          echo "Node.js version: $(node --version)"
+          echo "npm version: $(npm --version)"
+
+  # ---------------------------------------------------------------------------
+  # JOB 4: Run Tests
+  # ---------------------------------------------------------------------------
+  test:
+    name: 🧪 Run Tests
+    runs-on: ubuntu-latest
+    needs: [setup, install]
+    
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.setup.outputs.node_version }}
+
+      - name: 📦 Restore node_modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ github.sha }}-${{ needs.setup.outputs.node_version }}
+
+      - name: 🧪 Run Tests
+        run: npm test
+
+      - name: ✅ Test Summary
+        if: always()
+        run: |
+          echo "==================================="
+          echo "Test Execution Complete"
+          echo "==================================="
+
+  # ---------------------------------------------------------------------------
+  # JOB 5: Test Coverage (Conditional)
+  # ---------------------------------------------------------------------------
+  coverage:
+    name: 📊 Test Coverage
+    runs-on: ubuntu-latest
+    needs: [setup, install, test]
+    if: needs.setup.outputs.should_run_coverage == 'true' || github.event_name == 'pull_request'
+    
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.setup.outputs.node_version }}
+
+      - name: 📦 Restore node_modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ github.sha }}-${{ needs.setup.outputs.node_version }}
+
+      - name: 📊 Run Coverage
+        run: npm run test:coverage
+
+      - name: 📤 Upload Coverage Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # JOB 6: Matrix Testing (Multi-Version)
+  # ---------------------------------------------------------------------------
+  matrix-test:
+    name: 🔀 Matrix Test (Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node-version: ['18', '20', '22']
+    
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: 📦 Install dependencies
+        run: npm ci
+
+      - name: 🧪 Run Tests
+        run: npm test
+
+      - name: ✅ Report Success
+        run: echo "Tests passed on Node.js ${{ matrix.node-version }}"
+
+  # ---------------------------------------------------------------------------
+  # JOB 7: Summary Report
+  # ---------------------------------------------------------------------------
+  summary:
+    name: 📝 Summary Report
+    runs-on: ubuntu-latest
+    needs: [setup, build, test]
+    if: always()
+    
+    steps:
+      - name: 📊 Generate Summary
+        run: |
+          echo "## 📋 Workflow Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Item | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Event | ${{ github.event_name }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Node Version | ${{ needs.setup.outputs.node_version }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Build Status | ${{ needs.build.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Test Status | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Actor | ${{ github.actor }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Repository | ${{ github.repository }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### 🕐 Execution Time" >> $GITHUB_STEP_SUMMARY
+          echo "Workflow started at: $(date -u)" >> $GITHUB_STEP_SUMMARY
+
+      - name: 🏁 Final Status
+        run: |
+          if [[ "${{ needs.build.result }}" == "success" && "${{ needs.test.result }}" == "success" ]]; then
+            echo "✅ All jobs completed successfully!"
+            exit 0
+          else
+            echo "❌ Some jobs failed. Please check the logs."
+            exit 1
+          fi
