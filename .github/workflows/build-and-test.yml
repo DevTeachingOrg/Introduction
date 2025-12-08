@@ -73,6 +73,13 @@ env:
   CI: true
 
 # =============================================================================
+# PERMISSIONS - Principle of least privilege for GITHUB_TOKEN
+# =============================================================================
+permissions:
+  contents: read      # Required for actions/checkout
+  actions: read       # Required for reading workflow status
+
+# =============================================================================
 # JOBS - Multiple jobs demonstrating different concepts
 # =============================================================================
 jobs:
@@ -195,13 +202,13 @@ jobs:
           ls -la
           echo ""
           echo "Source files:"
-          ls -la src/
+          ls -la src/ || echo "Note: src/ directory not found"
           echo ""
           echo "Test files:"
-          ls -la tests/
+          ls -la tests/ || echo "Note: tests/ directory not found"
           echo ""
           echo "Data files:"
-          ls -la data/
+          ls -la data/ || echo "Note: data/ directory not found"
 
       - name: 📊 Display Node.js and npm versions
         run: |
